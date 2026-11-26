@@ -1,0 +1,227 @@
+//******************************************************************************
+// Copyright (c) 2018, The Regents of the University of California (Regents).
+// All Rights Reserved. See LICENSE for license details.
+//------------------------------------------------------------------------------
+#include "edge/edge_call.h"
+#include "host/keystone.h"
+#include <fstream>
+
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <string.h>
+
+extern "C" {
+	#include <stdio.h>
+}
+
+using namespace Keystone;
+
+#define SIZE_1GB 0x40000000
+#define SIZE_2MB 0x200000
+#define SIZE_4KB 0x1000
+#define MMC_BLOCK_SIZE 512
+#define MMC_BLOCK_MAX 8	// data buffer size is 512 * 8 = 4kb (per enclave)
+#define CHAR_DOT 0x2E	// ASCII CODE OF DOT
+
+static char block_buffer[SIZE_4KB] = {0,};
+
+#define OCALL_SAVE_ENCRYPTED_KV_STORE 2
+#define OCALL_LOAD_ENCRYPTED_KV_STORE 3
+void
+save_encrypted_kv_store(void* buffer);
+void
+load_encrypted_kv_store(void* buffer);
+
+#define KV_BLOCK_DEV_PATH   "/dev/mmcblk0p6"
+#define KV_OFFSET_BYTES     0
+
+static int write_all(int fd, const void* buf, size_t size) {
+    const char* p = (const char*)buf;
+    size_t written_total = 0;
+    while (written_total < size) {
+        ssize_t w = write(fd, p + written_total, size - written_total);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (w == 0)
+            return -1;
+        written_total += (size_t)w;
+    }
+    return 0;
+}
+
+static int read_all(int fd, void* buf, size_t size) {
+    char* p = (char*)buf;
+    size_t read_total = 0;
+    while (read_total < size) {
+        ssize_t r = read(fd, p + read_total, size - read_total);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (r == 0) {
+            memset(p + read_total, 0, size - read_total);
+            return 0;
+        }
+        read_total += (size_t)r;
+    }
+    return 0;
+}
+
+void
+save_encrypted_kv_store(void* buffer) {
+  /* Parse and validate the incoming call data */
+  struct edge_call* edge_call = (struct edge_call*)buffer;
+  uintptr_t call_args;
+  unsigned long ret_val;
+  size_t arg_len;
+  if (edge_call_args_ptr(edge_call, &call_args, &arg_len) != 0) {
+    edge_call->return_data.call_status = CALL_STATUS_BAD_OFFSET;
+    return;
+  }
+
+  /* Setup return data from the ocall function */
+  uintptr_t data_section = edge_call_data_ptr();
+  memcpy(block_buffer, (void*)data_section, SIZE_4KB);
+  #ifdef CONFIG_TRUSTV_DEBUG
+  print_block_data_buffer();
+  #endif
+  
+  /*
+  std::ofstream file("/mnt/normal-storage/encrypted_kv_store.txt", std::ios::binary);
+  if (!file.is_open()) {
+  	printf("file open error [/mnt/normal-storage/encrypted_kv_store.txt]\n");
+	memset(block_buffer, 0xEE, SIZE_4KB);
+  }
+  else{
+  	file.write(block_buffer, SIZE_4KB);
+  	file.close();
+  	
+	ret_val = 0;
+  }
+  
+  memset(block_buffer, 0x0, SIZE_4KB);
+  */
+  
+    int fd = open(KV_BLOCK_DEV_PATH, O_WRONLY | O_SYNC);
+  if (fd < 0) {
+      printf("raw block open error [%s]: %s\n",
+             KV_BLOCK_DEV_PATH, strerror(errno));
+      memset(block_buffer, 0xEE, SIZE_4KB);
+      ret_val = (unsigned long)-1;
+  } else {
+      if (lseek(fd, (off_t)KV_OFFSET_BYTES, SEEK_SET) < 0) {
+          printf("lseek error on %s: %s\n",
+                 KV_BLOCK_DEV_PATH, strerror(errno));
+          memset(block_buffer, 0xEE, SIZE_4KB);
+          ret_val = (unsigned long)-1;
+      } else if (write_all(fd, block_buffer, SIZE_4KB) < 0) {
+          printf("raw block write error on %s: %s\n",
+                 KV_BLOCK_DEV_PATH, strerror(errno));
+          memset(block_buffer, 0xEE, SIZE_4KB);
+          ret_val = (unsigned long)-1;
+      } else {
+          ret_val = 0; 
+      }
+      close(fd);
+  }
+
+  memset(block_buffer, 0x0, SIZE_4KB);
+  
+  memcpy((void*)data_section, &ret_val, sizeof(unsigned long));
+  if (edge_call_setup_ret(
+          edge_call, (void*)data_section, sizeof(unsigned long))) {
+    edge_call->return_data.call_status = CALL_STATUS_BAD_PTR;
+  } else {
+    edge_call->return_data.call_status = CALL_STATUS_OK;
+  }
+
+  /* This will now eventually return control to the enclave */
+  return;
+}
+
+void
+load_encrypted_kv_store(void* buffer) {
+  /* Parse and validate the incoming call data */
+  struct edge_call* edge_call = (struct edge_call*)buffer;
+  uintptr_t call_args;
+  unsigned long ret_val;
+  size_t arg_len;
+  if (edge_call_args_ptr(edge_call, &call_args, &arg_len) != 0) {
+    edge_call->return_data.call_status = CALL_STATUS_BAD_OFFSET;
+    return;
+  }
+  /*
+  std::ifstream file("/mnt/normal-storage/encrypted_kv_store.txt", std::ios::binary);
+  if (!file.is_open()) {
+  	printf("file open error [/mnt/normal-storage/encrypted_kv_store.txt]\n");
+	memset(block_buffer, 0xEE, SIZE_4KB);
+  }
+  else{
+  	file.read(block_buffer, SIZE_4KB);
+  	file.close();
+  }
+  */
+  #ifdef CONFIG_TRUSTV_DEBUG
+  print_block_data_buffer();
+  #endif
+  
+    int fd = open(KV_BLOCK_DEV_PATH, O_RDONLY | O_SYNC);
+  if (fd < 0) {
+      printf("raw block open error [%s]: %s\n",
+             KV_BLOCK_DEV_PATH, strerror(errno));
+      memset(block_buffer, 0xEE, SIZE_4KB);
+  } else {
+      if (lseek(fd, (off_t)KV_OFFSET_BYTES, SEEK_SET) < 0) {
+          printf("lseek error on %s: %s\n",
+                 KV_BLOCK_DEV_PATH, strerror(errno));
+          memset(block_buffer, 0xEE, SIZE_4KB);
+      } else if (read_all(fd, block_buffer, SIZE_4KB) < 0) {
+          printf("raw block read error on %s: %s\n",
+                 KV_BLOCK_DEV_PATH, strerror(errno));
+          memset(block_buffer, 0xEE, SIZE_4KB);
+      }
+      close(fd);
+  }
+  
+  /* Setup return data from the ocall function */
+  uintptr_t data_section = edge_call_data_ptr();
+  memcpy((void*)data_section, block_buffer, SIZE_4KB);
+  if (edge_call_setup_ret(
+          edge_call, (void*)data_section, SIZE_4KB)) {
+    edge_call->return_data.call_status = CALL_STATUS_BAD_PTR;
+  } else {
+    edge_call->return_data.call_status = CALL_STATUS_OK;
+  }
+
+  /* This will now eventually return control to the enclave */
+  return;
+}
+
+int
+main(int argc, char** argv) {
+  Enclave enclave;
+  Params params;
+
+  params.setFreeMemSize(1024 * 1024);
+  params.setUntrustedMem(DEFAULT_UNTRUSTED_PTR, 1024 * 1024);
+
+  enclave.init(argv[1], argv[2], params);
+
+  enclave.registerOcallDispatch(incoming_call_dispatch);
+  register_call(OCALL_SAVE_ENCRYPTED_KV_STORE, save_encrypted_kv_store);
+  register_call(OCALL_LOAD_ENCRYPTED_KV_STORE, load_encrypted_kv_store);
+	
+  edge_call_init_internals(
+      (uintptr_t)enclave.getSharedBuffer(), enclave.getSharedBufferSize());
+
+  enclave.run();
+
+  return 0;
+}

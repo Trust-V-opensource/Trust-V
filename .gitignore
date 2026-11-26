@@ -1,0 +1,19 @@
+# Build output
+/build/
+/riscv64/
+/overlay/
+sdk/build*/
+
+# cmake output from in-source builds
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+
+# Keystone example build output
+*.ke
+eyrie-rt
+sdk/examples/**/runtime/src/
+sdk/examples/**/runtime/tmp/
+sdk/examples/**/pkg/
+normal_storage/host_key
+normal_storage/host_iv

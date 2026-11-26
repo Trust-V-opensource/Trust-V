@@ -1,0 +1,7 @@
+# Trust-V examples.
+add_subdirectory(no_trustV_data_sealing)
+add_subdirectory(no_trustV_storage_kv)
+add_subdirectory(trustV_derive_enclave_key)
+add_subdirectory(trustV_storage)
+add_subdirectory(trustV_storage_kv)
+add_subdirectory(trustV_storage_test_enclave_reset_mapping_table)
